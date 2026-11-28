@@ -55,6 +55,22 @@ services:
       - mysql
       - redis
 
+  streamlit:
+    build: .
+    image: iem4723-dashboard:latest
+    container_name: streamlit-project
+    restart: always
+    ports:
+      - "5555:8501"
+    volumes:
+      - .:/home/jovyan/iem4723/
+      - ../Data:/home/jovyan/data:ro
+    command:
+      - streamlit run dashboard.py
+      - --server.port=8501
+      - --server.address=0.0.0.0
+      - --server.headless=true
+
 volumes:
   mysql-data:
   redis-data:
