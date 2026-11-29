@@ -14,7 +14,8 @@ RUN pip install --no-cache-dir \
     gurobipy==13.0.1 \
     pymysql \
     sqlalchemy \
-    redis
+    redis \
+    streamlit
 
 USER ${NB_UID}
 
@@ -23,4 +24,5 @@ WORKDIR /home/jovyan/iem4723
 
 # Jupyter listens on 8888 in container & maps to 4444 on localhost in compose file
 EXPOSE 8888
+EXPOSE 8501
 CMD ["start-notebook.sh"]
