@@ -1,6 +1,9 @@
 # Navigate to the /Code file using cd
 # Run docker compose up -d --build streamlit
 #    Now you can access the dashboard at localhost:5555
+# run docker compose exec streamlit python Upload_Data_to_SQL.py 
+#    This will upload the data to MySQL and print a report of what was uploaded
+#    You can also verify upload from localhost:2222
 
 import csv 
 import pandas as pd
