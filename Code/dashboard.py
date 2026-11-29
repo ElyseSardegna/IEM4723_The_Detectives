@@ -1,7 +1,7 @@
 # Navigate to the /Code file using cd
 # Run docker compose up -d --build streamlit
 #    Now you can access the dashboard at localhost:5555
-# run docker compose exec streamlit python Upload_Data_to_SQL.py 
+# run docker compose exec streamlit python mySQL.py 
 #    This will upload the data to MySQL and print a report of what was uploaded
 #    You can also verify upload from localhost:2222
 
@@ -91,7 +91,7 @@ try:
     attractions = load_points(ATTRACTION_TABLE, include_name=True)
     crimes = {crime: load_points(table) for crime, table in CRIME_TABLES.items()}
 except Exception as error:
-    st.error(f"Could not load data. Has Upload_Data_to_SQL.py been run?\n\n{error}")
+    st.error(f"Could not load data. Has mySQL.py been run?\n\n{error}")
     st.stop()
 
 attraction_names = sorted(attractions["name"].astype(str).unique())
