@@ -5,7 +5,7 @@ services:
     restart: always
     environment:
       MYSQL_ROOT_PASSWORD: OSUGoPokes
-      MYSQL_DATABASE: iem4723_mysql_tutorial
+      MYSQL_DATABASE: IEM4723_The_Detectives
     ports:
       - "1111:3306"
     volumes:
