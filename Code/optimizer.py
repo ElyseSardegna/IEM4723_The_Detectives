@@ -56,14 +56,18 @@ def optimize_locations(
     ).copy()
 
     # Validate geographic coordinates
+        # Boston bounding box (roughly: south, north, west, east)
+    BOSTON_BOUNDS = (42.20, 42.45, -71.20, -70.90)
+    south, north, west, east = BOSTON_BOUNDS
+
     tourist_data = tourist_data[
-        tourist_data[tourist_lat_col].between(-90, 90)
-        & tourist_data[tourist_lon_col].between(-180, 180)
+        tourist_data[tourist_lat_col].between(south, north)
+        & tourist_data[tourist_lon_col].between(west, east)
     ].copy()
 
     crime_data = crime_data[
-        crime_data[crime_lat_col].between(-90, 90)
-        & crime_data[crime_lon_col].between(-180, 180)
+        crime_data[crime_lat_col].between(south, north)
+        & crime_data[crime_lon_col].between(west, east)
     ].copy()
 
     if tourist_data.empty:
