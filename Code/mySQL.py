@@ -178,7 +178,8 @@ def main():
 
     success = print_report(files_to_upload, cleaning_log, uploaded_rows)
 
-    # clear cached files in redis to declutter
+    # clear the dashboard's cached tables in redis so it reads the new upload
+    stale_keys = list(r.scan_iter("dashboard:*"))
     if stale_keys:
         r.delete(*stale_keys)
 
