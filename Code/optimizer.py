@@ -3,6 +3,7 @@ import pandas as pd
 import numpy as np
 import geopandas as gpd
 import gurobipy as gp
+import shapely
 
 from gurobipy import GRB
 from shapely.geometry import Point, MultiPoint
@@ -153,32 +154,19 @@ def optimize_locations(
         crime_xy
     ])
 
-    study_area = MultiPoint(
-        all_coordinates.tolist()
-    ).convex_hull.buffer(250)
-
+    study_area = shapely.multipoints(all_coordinates).convex_hull.buffer(250)
     min_x, min_y, max_x, max_y = study_area.bounds
 
-    x_coords = np.arange(
-        min_x, max_x + grid_spacing, grid_spacing
+    gx, gy = np.meshgrid(
+        np.arange(min_x, max_x + grid_spacing, grid_spacing),
+        np.arange(min_y, max_y + grid_spacing, grid_spacing),
+        indexing="ij"
     )
-
-    y_coords = np.arange(
-        min_y, max_y + grid_spacing, grid_spacing
-    )
-
-    candidate_points = []
-
-    for x in x_coords:
-        for y in y_coords:
-
-            point = Point(x, y)
-
-            if study_area.covers(point):
-                candidate_points.append(point)
+    gx, gy = gx.ravel(), gy.ravel()
+    inside = shapely.intersects_xy(study_area, gx, gy)
 
     candidate_locations = gpd.GeoDataFrame(
-        geometry=candidate_points,
+        geometry=gpd.points_from_xy(gx[inside], gy[inside]),
         crs="EPSG:26986"
     )
 
