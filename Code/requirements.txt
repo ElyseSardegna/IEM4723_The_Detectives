@@ -1,0 +1,19 @@
+# Python packages installed into the Docker image (see Dockerfile).
+# Optimizer dependencies (geopandas, shapely, ...) will be added later.
+
+# Data handling
+pandas
+
+# MySQL connection (db.py, mySQL.py, Upload_Data_to_SQL.ipynb)
+sqlalchemy
+pymysql
+cryptography        # needed by pymysql to log in to MySQL 8+ (caching_sha2_password)
+
+# Redis cache (db.py, dashboard.py)
+redis
+
+# Dashboard (dashboard.py)
+streamlit
+
+# Gurobi solver (ContainerSetup.ipynb)
+gurobipy==13.0.1

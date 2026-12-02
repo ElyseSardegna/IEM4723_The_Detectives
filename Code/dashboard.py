@@ -1,8 +1,8 @@
-# Navigate to the /Code file using cd
-# Run docker compose up -d --build streamlit
-#    Now you can access the dashboard at localhost:5555
-# run docker compose exec streamlit python mySQL.py 
-#    This will upload the data to MySQL and print a report of what was uploaded
+# Navigate to the /Code folder using cd
+# Run docker compose up -d --build
+#    The loader service uploads the CSVs to MySQL automatically, then the
+#    dashboard starts at localhost:5555
+# Run docker compose logs loader to see the upload report
 #    You can also verify upload from localhost:2222
 
 import json
