@@ -116,6 +116,12 @@ def load_solver_results():
 st.title("Where to stay in Boston")
 st.caption("Based on proximity to attractions and distance from crime-ridden areas")
 
+# Create dashboard tabs
+tab_weights, tab_map = st.tabs([
+    "Attraction Information",
+    "Map of Recommended Locations"
+])
+
 st.sidebar.header("Filters")
 if st.sidebar.button("Reload data"):
     r.delete(*[cache_key(t) for t in [ATTRACTION_TABLE, *CRIME_TABLES.values()]])
@@ -131,28 +137,82 @@ except Exception as error:
 attraction_names = sorted(attractions["name"].dropna().astype(str).unique().tolist())
 crime_types = list(CRIME_TABLES.keys())
 
+# Select crime types to avoid
+user_crime_type = st.sidebar.multiselect("Select crime types to avoid:",crime_types,default=crime_types)
+
 # Select important attractions
 st.sidebar.subheader("Tourist Attraction Preferences")
 
-selected_attractions = st.sidebar.multiselect("Select your most important attractions:",attraction_names,default=[])
+selected_attraction_names = st.sidebar.multiselect("Select your most important attractions:",attraction_names,default=[])
 
 # Assign default weights of 1 to all attractions, which can be adjusted by the user
 attractions["Tourist_Weight"] = 1
 
 # Allow users to adjust selected attraction weights
-if selected_attractions:
+if selected_attraction_names:
     st.sidebar.subheader("Adjust Importance of Selected Attractions")
     
-    for attraction in selected_attractions:
-        weight = st.slider(f"Importance of {attraction}",min_value=1, max_value=10,value=5,key=f"weight_{attraction}")
+    for attraction in selected_attraction_names:
+        weight = st.sidebar.slider(f"Importance of {attraction}",min_value=1, max_value=10,value=5,key=f"weight_{attraction}")
         
         attractions.loc[attractions["name"].astype(str) == attraction,"Tourist_Weight"] = weight
 
-# Select crime types to avoid
-user_crime_type = st.sidebar.multiselect("Select crime types to avoid:",crime_types,default=crime_types)
+
 
 # Apply the filters
-selected_attractions = attractions.copy()
+# Determine which attractions the optimizer should use
+if selected_attraction_names:
+
+    # Use only attractions selected by the user
+    selected_attractions = attractions[
+        attractions["name"].astype(str).isin(selected_attraction_names)
+    ].copy()
+
+else:
+
+    # If the user makes no selections, use all available attractions
+    selected_attractions = attractions.copy()
+
+    st.info(
+        "No tourist attractions selected. "
+        "The optimizer will use all available Boston attractions "
+        "with equal importance."
+    )
+
+# First tab: Selected attraction descriptions and map
+with tab_weights:
+    
+    # Attraction descriptions
+    description_section()
+
+    st.header("Your Selected Tourist Attractions")
+
+    if not selected_attractions.empty:
+        # Display a map containing only selected attractions
+        st.subheader("Map of Your Selected Attractions")
+        attraction_map = selected_attractions[["lat", "lon"]].copy()
+
+        attraction_map["lat"] = pd.to_numeric(
+            attraction_map["lat"], errors="coerce"
+        )
+
+        attraction_map["lon"] = pd.to_numeric(
+            attraction_map["lon"], errors="coerce"
+        )
+
+        attraction_map = attraction_map.dropna(
+            subset=["lat", "lon"]
+        )
+
+        if not attraction_map.empty:
+            st.map(
+                attraction_map,
+                latitude="lat",
+                longitude="lon"
+            )
+
+    else:
+        st.info("Select one or more tourist attractions using the sidebar.")
 
 selected_crimes = {crime: crimes[crime] for crime in user_crime_type}
 
@@ -160,97 +220,156 @@ selected_crimes = {crime: crimes[crime] for crime in user_crime_type}
 tourist_weights = selected_attractions["Tourist_Weight"].to_numpy()
 
 # Load the solver results from Redis (empty if none are saved yet)
-if st.sidebar.button("Find Best Accommodation Locations"):
+# Run optimization
+if st.button("Find Best Accommodation Locations"):
 
-    # Combine selected crime datasets into one DataFrame
-    if selected_crimes:
-        crime_data_for_model = pd.concat(
-            selected_crimes.values(),
-            ignore_index=True
-        )
-    else:
-        crime_data_for_model = pd.DataFrame()
+    # Clean and validate selected tourist attractions
+    valid_tourist_data = selected_attractions.copy()
 
-    with st.spinner("Optimizing accommodation locations..."):
-
-        solver_results = optimize_locations(
-            tourist_data=selected_attractions,
-            crime_data=crime_data_for_model
-        )
-
-        if solver_results is not None and not solver_results.empty:
-
-            # Save optimization results to Redis
-            r.set(
-                SOLVER_KEY,
-                solver_results.to_json(orient="records")
-            )
-
-            st.success("Optimization completed!")
-            st.write("Recommended accommodation locations:")
-            st.write(solver_results)
-
-        else:
-            st.warning("No optimal solution was found.")
-
-# Map
-# Later layers are drawn on top: crimes--> attractions--> solver results
-layers = []
-for crime in crime_types:
-    if crime in selected_crimes:
-        # Identical coordinates would draw on top of each other, so send each only once
-        points = selected_crimes[crime].drop_duplicates()
-        layers.append(points.assign(**CRIME_STYLES[crime]))
-layers.append(selected_attractions[["lat", "lon"]].assign(**ATTRACTION_STYLE))
-
-# Load recommended accommodation locations from Redis
-solver_results = load_solver_results()
-
-# Make sure coordinates are numeric
-if not solver_results.empty:
-
-    solver_results["lat"] = pd.to_numeric(
-        solver_results["lat"], errors="coerce"
+    valid_tourist_data["lat"] = pd.to_numeric(
+        valid_tourist_data["lat"], errors="coerce"
     )
 
-    solver_results["lon"] = pd.to_numeric(
-        solver_results["lon"], errors="coerce"
+    valid_tourist_data["lon"] = pd.to_numeric(
+        valid_tourist_data["lon"], errors="coerce"
     )
 
-    solver_results = solver_results.dropna(
+    # Remove attractions with missing coordinates
+    valid_tourist_data = valid_tourist_data.dropna(
         subset=["lat", "lon"]
     )
 
+    # Keep attractions within Boston boundaries
+    valid_tourist_data = valid_tourist_data[
+        valid_tourist_data["lat"].between(42.20, 42.45)
+        & valid_tourist_data["lon"].between(-71.20, -70.90)
+    ].copy()
+
+    # Check that at least 1 valid attraction remains
+    if len(valid_tourist_data) < 1:
+        st.warning("Please select at least one valid tourist attraction.")
+
+    else:
+
+        # Combine selected crime datasets into one DataFrame
+        if selected_crimes:
+            crime_data_for_model = pd.concat(
+                selected_crimes.values(),
+                ignore_index=True
+            )
+        else:
+            crime_data_for_model = pd.DataFrame()
+
+        with st.spinner("Optimizing accommodation locations..."):
+
+            solver_results = optimize_locations(
+                tourist_data=valid_tourist_data,
+                crime_data=crime_data_for_model
+            )
+
+            if solver_results is not None and not solver_results.empty:
+
+                # Save optimization results to Redis
+                r.set(
+                    SOLVER_KEY,
+                    solver_results.to_json(orient="records")
+                )
+
+                st.success("Optimization completed!")
+
+                st.write("Recommended accommodation locations:")
+                st.write(solver_results)
+
+            else:
+                st.warning("No optimal solution was found.")
+
+# Second tab: Full map with attractions, crimes, and recommended locations
+with tab_map:
+
+    st.header("Optimal Locations Map")
+
+    # Later layers are drawn on top: crimes --> attractions --> solver results
+    layers = []
+
+    for crime in crime_types:
+        if crime in selected_crimes:
+
+            # Remove duplicate crime coordinates
+            points = selected_crimes[crime].drop_duplicates()
+
+            layers.append(points.assign(**CRIME_STYLES[crime]))
+
+    # Add selected tourist attractions
+    layers.append(
+        selected_attractions[["lat", "lon"]].assign(**ATTRACTION_STYLE)
+    )
+
+    # Load recommended accommodation locations from Redis
+    solver_results = load_solver_results()
+
+    # Make sure coordinates are numeric
     if not solver_results.empty:
-        layers.append(
-            solver_results.assign(**SOLVER_STYLE)
+
+        solver_results["lat"] = pd.to_numeric(
+            solver_results["lat"], errors="coerce"
         )
 
-st.write("Recommended locations loaded:", len(solver_results))
+        solver_results["lon"] = pd.to_numeric(
+            solver_results["lon"], errors="coerce"
+        )
 
-layers = [layer for layer in layers if not layer.empty]
+        solver_results = solver_results.dropna(
+            subset=["lat", "lon"]
+        )
 
-st.markdown(
-    ":green[●] Attractions  \n"
-    ":red[●] Violent crimes  \n"
-    ":orange[●] Nonviolent crimes  \n"
-    ":blue[●] Suggested places to stay"
-)
+        if not solver_results.empty:
+            layers.append(
+                solver_results.assign(**SOLVER_STYLE)
+            )
 
-if layers:
-    map_data = pd.concat(layers, ignore_index=True)
+    st.write("Recommended locations loaded:", len(solver_results))
 
-    # Make sure map coordinates and size are numeric
-    map_data["lat"] = pd.to_numeric(map_data["lat"], errors="coerce")
-    map_data["lon"] = pd.to_numeric(map_data["lon"], errors="coerce")
-    map_data["size"] = pd.to_numeric(map_data["size"], errors="coerce")
+    # Remove empty layers
+    layers = [layer for layer in layers if not layer.empty]
 
-    # Remove rows with invalid coordinates
-    map_data = map_data.dropna(subset=["lat", "lon"])
-    
-    st.map(map_data, latitude="lat", longitude="lon", color="color", size="size")
-else:
-    st.info("Nothing to show. Select at least one attraction or crime type.")
+    # Map legend
+    st.markdown(
+        ":green[●] Attractions  \n"
+        ":red[●] Violent crimes  \n"
+        ":orange[●] Nonviolent crimes  \n"
+        ":blue[●] Suggested places to stay"
+    )
 
-# Attraction descriptions
-description_section()
+    # Display map
+    if layers:
+
+        map_data = pd.concat(layers, ignore_index=True)
+
+        # Make sure map coordinates and size are numeric
+        map_data["lat"] = pd.to_numeric(
+            map_data["lat"], errors="coerce"
+        )
+
+        map_data["lon"] = pd.to_numeric(
+            map_data["lon"], errors="coerce"
+        )
+
+        map_data["size"] = pd.to_numeric(
+            map_data["size"], errors="coerce"
+        )
+
+        # Remove rows with invalid coordinates
+        map_data = map_data.dropna(
+            subset=["lat", "lon"]
+        )
+
+        st.map(
+            map_data,
+            latitude="lat",
+            longitude="lon",
+            color="color",
+            size="size"
+        )
+
+    else:
+        st.info("Nothing to show. Select at least one attraction or crime type.")
