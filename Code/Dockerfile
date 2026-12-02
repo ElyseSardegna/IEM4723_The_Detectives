@@ -9,13 +9,16 @@ ENV GRB_LICENSE_FILE=/opt/gurobi/gurobi.lic
 # create license directory
 RUN mkdir -p /opt/gurobi && chown ${NB_UID}:${NB_GID} /opt/gurobi
 
-# Install gurobi, mySQL libraries, and redis 
+# Install gurobi, mySQL libraries, redis, streamlit, geopandas, shapely, and scipy
 RUN pip install --no-cache-dir \
     gurobipy==13.0.1 \
     pymysql \
     sqlalchemy \
     redis \
-    streamlit
+    streamlit \
+    geopandas \
+    shapely \
+    scipy
 
 USER ${NB_UID}
 

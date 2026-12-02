@@ -29,7 +29,7 @@ services:
     container_name: redis-project
     restart: always
     ports:
-      - "3333:6379"
+       - "3333:6379"
     command: ["redis-server", "--appendonly", "yes"]
     volumes:
       - redis-data:/data
@@ -62,12 +62,15 @@ services:
     restart: always
     ports:
       - "5555:8501"
+    environment:
+      GRB_LICENSE_FILE: /opt/gurobi/gurobi.lic
     volumes:
       - .:/home/jovyan/iem4723/
       - ../Data:/home/jovyan/data:ro
+      - ./gurobi.lic:/opt/gurobi/gurobi.lic:ro
     command:
-      - streamlit 
-      - run 
+      - streamlit
+      - run
       - dashboard.py
       - --server.port=8501
       - --server.address=0.0.0.0

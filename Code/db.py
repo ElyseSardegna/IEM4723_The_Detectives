@@ -24,6 +24,7 @@ r = redis.Redis(
 )
 
 r.ping()
+print("Redis connection successful.")
 
 
 # Function to read a MySQL table into a pandas DataFrame
