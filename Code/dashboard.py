@@ -28,6 +28,7 @@ CRIME_TABLES = {
 }
 
 NAME_COLUMNS = ["name", "attraction", "attraction name", "attraction_name", "title"]
+DESCRIPTION_COLUMNS = ["description"]    # lowercase: find_column ignores the table's capitals
 
 # Map styling
 ATTRACTION_STYLE = {"color": "#00A650FF", "size": 80}
@@ -43,16 +44,16 @@ def cache_key(table_name):
     return f"dashboard:{table_name}"
 
 
-def find_name_column(df):
+def find_column(df, accepted_names):
     lookup = {col.lower(): col for col in df.columns}
-    for name in NAME_COLUMNS:
+    for name in accepted_names:
         if name in lookup:
             return lookup[name]
-    raise KeyError(f"No attraction name column found. Add yours to NAME_COLUMNS. "
+    raise KeyError(f"No column named any of {accepted_names}. "
                    f"Columns found: {list(df.columns)}")
 
 
-def load_points(table_name, include_name=False):
+def load_points(table_name, include_details=False):
     """Get a table's points from Redis, querying MySQL only if they are not cached."""
     key = cache_key(table_name)
     cached = r.get(key)
@@ -60,18 +61,29 @@ def load_points(table_name, include_name=False):
         return pd.read_json(StringIO(cached), orient="split")
 
     df = read_table(table_name)
-    if include_name:
-        df = df.rename(columns={find_name_column(df): "name"})
-        df = df[["name", "lat", "lon"]]
+    if include_details:
+        df = df.rename(columns={find_column(df, NAME_COLUMNS): "name",
+                                find_column(df, DESCRIPTION_COLUMNS): "Description"})
+        df = df[["name", "Description", "lat", "lon"]]
     else:
         df = df[["lat", "lon"]]    # only keep what the map needs, to save memory
-    df = df.dropna()
+    # A missing description shouldn't remove an attraction from the map
+    df = df.dropna(subset=[col for col in df.columns if col != "Description"])
 
     r.set(key, df.to_json(orient="split", index=False), ex=CACHE_SECONDS)
     return df
 
 
-#Optimizer results 
+def load_description(attraction_name):
+    #Look up an attraction's description from attractions table
+    # load_points refills the cache from MySQL if it has expired
+    data = load_points(ATTRACTION_TABLE, include_details=True)
+    matches = data.loc[data["name"].astype(str) == attraction_name, "Description"].dropna()
+
+    return None if matches.empty else matches.iloc[0]
+
+
+#Optimizer results
 def load_solver_results():
     #Read coordinates saved by optimizer.py (empty if none are saved yet)
     saved = r.get(SOLVER_KEY)
@@ -88,7 +100,7 @@ if st.sidebar.button("Reload data"):
     r.delete(*[cache_key(t) for t in [ATTRACTION_TABLE, *CRIME_TABLES.values()]])
 
 try:
-    attractions = load_points(ATTRACTION_TABLE, include_name=True)
+    attractions = load_points(ATTRACTION_TABLE, include_details=True)
     crimes = {crime: load_points(table) for crime, table in CRIME_TABLES.items()}
 except Exception as error:
     st.error(f"Could not load data. Has mySQL.py been run?\n\n{error}")
@@ -130,3 +142,15 @@ if layers:
     st.map(map_data, latitude="lat", longitude="lon", color="color", size="size")
 else:
     st.info("Nothing to show. Select at least one attraction or crime type.")
+
+# Attraction descriptions
+st.subheader("Learn about an attraction")
+asked_attraction = st.selectbox("Which attraction would you like described?", attraction_names,
+                                index=None, placeholder="Type or choose an attraction")
+if asked_attraction:
+    description = load_description(asked_attraction)
+    if description:
+        st.markdown(f"**{asked_attraction}**")
+        st.write(description)
+    else:
+        st.info(f"No description is available for {asked_attraction}.")
