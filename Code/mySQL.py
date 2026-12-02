@@ -1,6 +1,7 @@
 import pandas as pd
 import os
-from db import engine    # connection settings and password live in db.py
+import sys
+from db import engine, r    # connection settings and password live in db.py
 
 data_folder = "/home/jovyan/data"    # ../Data on your computer
 
@@ -146,8 +147,10 @@ def print_report(files_to_upload, cleaning_log, uploaded_rows):
 
     if (summary_df["status"] == "OK").all():
         print("\nAll tables uploaded successfully!")
-    else:
-        print("\nUpload incomplete. Check the statuses above.")
+        return True
+
+    print("\nUpload incomplete. Check the statuses above.")
+    return False
 
 
 def main():
@@ -173,7 +176,16 @@ def main():
         cursor.close()
         connection.close()
 
-    print_report(files_to_upload, cleaning_log, uploaded_rows)
+    success = print_report(files_to_upload, cleaning_log, uploaded_rows)
+
+    # clear the dashboard's cached tables in redis so it reads the new upload
+    stale_keys = list(r.scan_iter("dashboard:*"))
+    if stale_keys:
+        r.delete(*stale_keys)
+
+    # Non-zero exit code tells docker compose upload failed
+    # then streamlit service can't start
+    sys.exit(0 if success else 1)
 
 
 if __name__ == "__main__":

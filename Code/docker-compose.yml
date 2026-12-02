@@ -1,3 +1,15 @@
+# Start everything (from the Code folder):  docker compose up -d --build
+#   1. mysql and redis start and wait until they are healthy
+#   2. loader runs mySQL.py once to upload the CSVs (baked into the image) to MySQL, then exits
+#   3. streamlit starts after the upload succeeds at http://localhost:5555
+# Check upload report with:  docker compose logs loader
+
+# Every app service (jupyter, loader, streamlit) uses the same image
+# Build context is the repo root so the Dockerfile can copy the Data folder
+x-app-build: &app-build
+  context: ..
+  dockerfile: Code/Dockerfile
+
 services:
   mysql:
     image: mysql:latest
@@ -10,6 +22,12 @@ services:
       - "1111:3306"
     volumes:
       - mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
 
   phpmyadmin:
     image: phpmyadmin:latest
@@ -22,7 +40,8 @@ services:
       PMA_USER: root
       PMA_PASSWORD: OSUGoPokes
     depends_on:
-      - mysql
+      mysql:
+        condition: service_healthy
 
   redis:
     image: redis:7
@@ -33,10 +52,31 @@ services:
     command: ["redis-server", "--appendonly", "yes"]
     volumes:
       - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # One-off job: upload the CSVs to MySQL, print a report, then exit
+  # Exits with an error (and blocks streamlit) if any table fails to upload
+  loader:
+    build: *app-build
+    image: iem4723-app:latest
+    container_name: loader-project
+    restart: "no"
+    volumes:
+      - .:/home/jovyan/iem4723/
+    command: ["python", "mySQL.py"]
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy   # db.py pings Redis on import
 
   jupyter:
-    build: .
-    image: iem4723-jupyter:latest
+    build: *app-build
+    image: iem4723-app:latest
     container_name: jupyter-project
     restart: always
     ports:
@@ -47,27 +87,26 @@ services:
       GRB_LICENSE_FILE: /opt/gurobi/gurobi.lic
     volumes:
       - .:/home/jovyan/iem4723/
-      - ../Data:/home/jovyan/data
       # gurobi WLS academic license file, read-only, kept outside the image for safety
       - ./gurobi.lic:/opt/gurobi/gurobi.lic:ro
-
     depends_on:
-      - mysql
-      - redis
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
 
   streamlit:
-    build: .
-    image: iem4723-dashboard:latest
+    build: *app-build
+    image: iem4723-app:latest
     container_name: streamlit-project
     restart: always
     ports:
       - "5555:8501"
     volumes:
       - .:/home/jovyan/iem4723/
-      - ../Data:/home/jovyan/data:ro
     command:
-      - streamlit 
-      - run 
+      - streamlit
+      - run
       - dashboard.py
       - --server.port=8501
       - --server.address=0.0.0.0

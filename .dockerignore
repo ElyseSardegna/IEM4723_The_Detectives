@@ -1,0 +1,8 @@
+# Files to not be included in Docker build context (secrets)
+.git
+.gitignore
+Documentation
+**/.ipynb_checkpoints
+**/__pycache__
+**/*.lic
+*.ipynb
