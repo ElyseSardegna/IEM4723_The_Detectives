@@ -11,6 +11,7 @@ from io import StringIO
 import pandas as pd
 import streamlit as st
 import numpy as np
+import pydeck as pdk
 
 
 from db import r, read_table    # Redis connection and MySQL reader
@@ -179,18 +180,23 @@ else:
         "with equal importance."
     )
 
+
 # First tab: Selected attraction descriptions and map
 with tab_weights:
-    
+
     # Attraction descriptions
     description_section()
 
     st.header("Your Selected Tourist Attractions")
 
     if not selected_attractions.empty:
+
         # Display a map containing only selected attractions
         st.subheader("Map of Your Selected Attractions")
-        attraction_map = selected_attractions[["lat", "lon"]].copy()
+
+        attraction_map = selected_attractions[
+            ["name", "lat", "lon"]
+        ].copy()
 
         attraction_map["lat"] = pd.to_numeric(
             attraction_map["lat"], errors="coerce"
@@ -205,21 +211,52 @@ with tab_weights:
         )
 
         if not attraction_map.empty:
-            st.map(
-                attraction_map,
-                latitude="lat",
-                longitude="lon"
+
+            # Create map points with hover labels
+            attraction_layer = pdk.Layer(
+                "ScatterplotLayer",
+                data=attraction_map,
+                get_position="[lon, lat]",
+                get_radius=100,
+                get_fill_color=[0, 180, 0, 180],
+                pickable=True,
             )
+
+            # Display attraction name when hovering over a dot
+            tooltip = {
+                "html": "<b>{name}</b>",
+                "style": {
+                    "backgroundColor": "white",
+                    "color": "black"
+                }
+            }
+
+            # Build the map
+            attraction_deck = pdk.Deck(
+                layers=[attraction_layer],
+                initial_view_state=pdk.ViewState(
+                    latitude=attraction_map["lat"].mean(),
+                    longitude=attraction_map["lon"].mean(),
+                    zoom=11,
+                    pitch=0,
+                ),
+                map_style="https://basemaps.cartocdn.com/gl/positron-gl-style/style.json",
+                tooltip=tooltip,
+            )
+
+            st.pydeck_chart(attraction_deck)
 
     else:
         st.info("Select one or more tourist attractions using the sidebar.")
 
-selected_crimes = {crime: crimes[crime] for crime in user_crime_type}
+
+selected_crimes = {
+    crime: crimes[crime] for crime in user_crime_type
+}
 
 # Extract the weights for the selected attractions
 tourist_weights = selected_attractions["Tourist_Weight"].to_numpy()
 
-# Load the solver results from Redis (empty if none are saved yet)
 # Run optimization
 if st.button("Find Best Accommodation Locations"):
 

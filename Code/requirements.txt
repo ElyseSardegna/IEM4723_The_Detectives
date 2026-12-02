@@ -15,6 +15,7 @@ redis
 
 # Dashboard (dashboard.py)
 streamlit
+pydeck
 
 # Gurobi solver (ContainerSetup.ipynb)
 gurobipy==13.0.1
