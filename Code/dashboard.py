@@ -1,8 +1,8 @@
-# Navigate to the /Code file using cd
-# Run docker compose up -d --build streamlit
-#    Now you can access the dashboard at localhost:5555
-# run docker compose exec streamlit python mySQL.py 
-#    This will upload the data to MySQL and print a report of what was uploaded
+# Navigate to the /Code folder using cd
+# Run docker compose up -d --build
+#    The loader service uploads the CSVs to MySQL automatically, then the
+#    dashboard starts at localhost:5555
+# Run docker compose logs loader to see the upload report
 #    You can also verify upload from localhost:2222
 
 import json
@@ -48,6 +48,7 @@ CRIME_TABLES = {
 }
 
 NAME_COLUMNS = ["name", "attraction", "attraction name", "attraction_name", "title"]
+DESCRIPTION_COLUMNS = ["description"]    # lowercase: find_column ignores the table's capitals
 
 # Map styling
 ATTRACTION_STYLE = {"color": "#00A650FF", "size": 80}
@@ -63,16 +64,16 @@ def cache_key(table_name):
     return f"dashboard:{table_name}"
 
 
-def find_name_column(df):
+def find_column(df, accepted_names):
     lookup = {col.lower(): col for col in df.columns}
-    for name in NAME_COLUMNS:
+    for name in accepted_names:
         if name in lookup:
             return lookup[name]
-    raise KeyError(f"No attraction name column found. Add yours to NAME_COLUMNS. "
+    raise KeyError(f"No column named any of {accepted_names}. "
                    f"Columns found: {list(df.columns)}")
 
 
-def load_points(table_name, include_name=False):
+def load_points(table_name, include_details=False):
     """Get a table's points from Redis, querying MySQL only if they are not cached."""
     key = cache_key(table_name)
     cached = r.get(key)
@@ -100,7 +101,16 @@ def load_points(table_name, include_name=False):
     return df
 
 
-#Optimizer results 
+def load_description(attraction_name):
+    #Look up an attraction's description from attractions table
+    # load_points refills the cache from MySQL if it has expired
+    data = load_points(ATTRACTION_TABLE, include_details=True)
+    matches = data.loc[data["name"].astype(str) == attraction_name, "Description"].dropna()
+
+    return None if matches.empty else matches.iloc[0]
+
+
+#Optimizer results
 def load_solver_results():
     #Read coordinates saved by optimizer.py (empty if none are saved yet)
     saved = r.get(SOLVER_KEY)
@@ -117,7 +127,7 @@ if st.sidebar.button("Reload data"):
     r.delete(*[cache_key(t) for t in [ATTRACTION_TABLE, *CRIME_TABLES.values()]])
 
 try:
-    attractions = load_points(ATTRACTION_TABLE, include_name=True)
+    attractions = load_points(ATTRACTION_TABLE, include_details=True)
     crimes = {crime: load_points(table) for crime, table in CRIME_TABLES.items()}
 except Exception as error:
     st.error(f"Could not load data. Has mySQL.py been run?\n\n{error}")
@@ -247,4 +257,14 @@ if layers:
 else:
     st.info("Nothing to show. Select at least one attraction or crime type.")
 
-    ## Add text box to call description for tourist locations. 
+# Attraction descriptions
+st.subheader("Learn about an attraction")
+asked_attraction = st.selectbox("Which attraction would you like described?", attraction_names,
+                                index=None, placeholder="Type or choose an attraction")
+if asked_attraction:
+    description = load_description(asked_attraction)
+    if description:
+        st.markdown(f"**{asked_attraction}**")
+        st.write(description)
+    else:
+        st.info(f"No description is available for {asked_attraction}.")

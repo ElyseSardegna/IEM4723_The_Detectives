@@ -1,4 +1,5 @@
-
+# Build context is the repo root
+# so paths are from IEM4723_The_Detectives/
 FROM quay.io/jupyter/datascience-notebook:latest
 
 USER root
@@ -9,16 +10,13 @@ ENV GRB_LICENSE_FILE=/opt/gurobi/gurobi.lic
 # create license directory
 RUN mkdir -p /opt/gurobi && chown ${NB_UID}:${NB_GID} /opt/gurobi
 
-# Install gurobi, mySQL libraries, redis, streamlit, geopandas, shapely, and scipy
-RUN pip install --no-cache-dir \
-    gurobipy==13.0.1 \
-    pymysql \
-    sqlalchemy \
-    redis \
-    streamlit \
-    geopandas \
-    shapely \
-    scipy
+# Install every Python package the project needs (listed in Code/requirements.txt)
+COPY Code/requirements.txt /tmp/requirements.txt
+RUN pip install --no-cache-dir -r /tmp/requirements.txt && rm /tmp/requirements.txt
+
+# Copy the CSV data into image so it's available w/out volume mounting
+# mySQL.py reads from this 
+COPY --chown=jovyan:users Data /home/jovyan/data
 
 USER ${NB_UID}
 
