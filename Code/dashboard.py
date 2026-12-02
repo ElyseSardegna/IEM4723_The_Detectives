@@ -88,13 +88,15 @@ def load_points(table_name, include_details=False):
     # Rename longitude column to lon
     df = df.rename(columns={"long": "lon"})
  
-    if include_name:
-        df = df.rename(columns={"name": "name"})
-        df = df[["name", "lat", "lon"]]
+    if include_details:
+        df = df.rename(columns={find_column(df, NAME_COLUMNS): "name",
+                                find_column(df, DESCRIPTION_COLUMNS): "Description"})
+        df = df[["name", "Description", "lat", "lon"]]
     else:
-        df = df[["lat", "lon"]] #keeps only lat and lon columns
-    
-    df = df.dropna()
+        df = df[["lat", "lon"]]    # keeps only lat and lon columns
+
+    # A missing description shouldn't remove an attraction from the map
+    df = df.dropna(subset=[col for col in df.columns if col != "Description"])
 
     r.set(key, df.to_json(orient="split", index=False), ex=CACHE_SECONDS)
 
