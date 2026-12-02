@@ -17,3 +17,7 @@ streamlit
 
 # Gurobi solver (ContainerSetup.ipynb)
 gurobipy==13.0.1
+geopandas
+scipy
+shapely
+
