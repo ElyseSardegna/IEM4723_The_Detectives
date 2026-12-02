@@ -3,6 +3,7 @@
 
 # Data handling
 pandas
+numpy
 
 # MySQL connection (db.py, mySQL.py, Upload_Data_to_SQL.ipynb)
 sqlalchemy

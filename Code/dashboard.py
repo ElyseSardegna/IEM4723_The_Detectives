@@ -10,27 +10,8 @@ from io import StringIO
 
 import pandas as pd
 import streamlit as st
-
-import subprocess
-import sys
 import numpy as np
 
-packages = [
-    "streamlit",
-    "pandas",
-    "numpy",
-    "geopandas",
-    "gurobipy",
-    "shapely",
-    "scipy",
-    "redis",
-    "pymysql"
-]
-
-for package in packages:
-    subprocess.check_call([
-        sys.executable, "-m", "pip", "install", package
-    ])
 
 from db import r, read_table    # Redis connection and MySQL reader
 
@@ -102,7 +83,6 @@ def load_points(table_name, include_details=False):
 
     return df
 
-
 def load_description(attraction_name):
     #Look up an attraction's description from attractions table
     # load_points refills the cache from MySQL if it has expired
@@ -111,6 +91,18 @@ def load_description(attraction_name):
 
     return None if matches.empty else matches.iloc[0]
 
+@st.fragment
+def description_section():
+    st.subheader("Learn about an attraction")
+    asked_attraction = st.selectbox("Which attraction would you like described?", attraction_names,
+                                    index=None, placeholder="Type or choose an attraction")
+    if asked_attraction:
+        description = load_description(asked_attraction)
+        if description:
+            st.markdown(f"**{asked_attraction}**")
+            st.write(description)
+        else:
+            st.info(f"No description is available for {asked_attraction}.")
 
 #Optimizer results
 def load_solver_results():
@@ -127,6 +119,7 @@ st.caption("Based on proximity to attractions and distance from crime-ridden are
 st.sidebar.header("Filters")
 if st.sidebar.button("Reload data"):
     r.delete(*[cache_key(t) for t in [ATTRACTION_TABLE, *CRIME_TABLES.values()]])
+    st.cache_data.clear()
 
 try:
     attractions = load_points(ATTRACTION_TABLE, include_details=True)
@@ -260,13 +253,4 @@ else:
     st.info("Nothing to show. Select at least one attraction or crime type.")
 
 # Attraction descriptions
-st.subheader("Learn about an attraction")
-asked_attraction = st.selectbox("Which attraction would you like described?", attraction_names,
-                                index=None, placeholder="Type or choose an attraction")
-if asked_attraction:
-    description = load_description(asked_attraction)
-    if description:
-        st.markdown(f"**{asked_attraction}**")
-        st.write(description)
-    else:
-        st.info(f"No description is available for {asked_attraction}.")
+description_section()
