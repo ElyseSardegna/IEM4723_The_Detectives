@@ -181,6 +181,9 @@ else:
 
 # First tab: Selected attraction descriptions and map
 with tab_weights:
+    
+    # Attraction descriptions
+    description_section()
 
     st.header("Your Selected Tourist Attractions")
 
@@ -370,6 +373,3 @@ with tab_map:
 
     else:
         st.info("Nothing to show. Select at least one attraction or crime type.")
-
-# Attraction descriptions
-description_section()
