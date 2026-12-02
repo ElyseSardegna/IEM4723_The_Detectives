@@ -23,12 +23,42 @@ def optimize_locations(
     tourist_data = tourist_data.copy()
     crime_data = crime_data.copy()
 
-    tourist_lat_col = "Lat"
-    tourist_lon_col = "Long"
+# Standardize column names
+    tourist_data.columns = tourist_data.columns.str.strip().str.lower()
+    crime_data.columns = crime_data.columns.str.strip().str.lower()
 
-    crime_lat_col = "Lat"
-    crime_lon_col = "Long"
+# Standardize coordinate names
+    tourist_data = tourist_data.rename(columns={
+        "long": "lon",
+        "longitude": "lon",
+        "latitude": "lat"
+    })
 
+    crime_data = crime_data.rename(columns={
+        "long": "lon",
+        "longitude": "lon",
+        "latitude": "lat"
+    })
+
+    tourist_lat_col = "lat"
+    tourist_lon_col = "lon"
+
+    crime_lat_col = "lat"
+    crime_lon_col = "lon"
+
+    # Check required columns
+    for label, df in [
+        ("Tourist", tourist_data),
+        ("Crime", crime_data)
+    ]:
+        missing = {"lat", "lon"} - set(df.columns)
+
+        if missing:
+            raise ValueError(
+                f"{label} data is missing coordinate columns: {missing}. "
+                f"Available columns: {df.columns.tolist()}"
+            )
+        
     # Clean tourist coordinates
     tourist_data[tourist_lat_col] = pd.to_numeric(
         tourist_data[tourist_lat_col], errors="coerce"
@@ -78,15 +108,12 @@ def optimize_locations(
 
     # Extract streamlit attraction weights if available, otherwise default to 1 for all attractions
 
-    if "Tourist_Weight" in tourist_data.columns:
-
+    if "tourist_weight" in tourist_data.columns:
         tourist_weights = pd.to_numeric(
-            tourist_data["Tourist_Weight"],
+            tourist_data["tourist_weight"],
             errors="coerce"
         ).fillna(1).to_numpy()
-
     else:
-
         tourist_weights = np.ones(len(tourist_data))
 
     # Convert to EPSG:26986
@@ -341,12 +368,7 @@ def optimize_locations(
         crs="EPSG:26986"
     ).to_crs("EPSG:4326")
 
-    selected_locations_df["Longitude"] = (
-        selected_gdf.geometry.x
-    )
-
-    selected_locations_df["Latitude"] = (
-        selected_gdf.geometry.y
-    )
+    selected_locations_df["lon"] = selected_gdf.geometry.x
+    selected_locations_df["lat"] = selected_gdf.geometry.y
 
     return selected_locations_df

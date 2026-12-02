@@ -11,14 +11,34 @@ from io import StringIO
 import pandas as pd
 import streamlit as st
 
+import subprocess
+import sys
+import numpy as np
+
+packages = [
+    "streamlit",
+    "pandas",
+    "numpy",
+    "geopandas",
+    "gurobipy",
+    "shapely",
+    "scipy",
+    "redis",
+    "pymysql"
+]
+
+for package in packages:
+    subprocess.check_call([
+        sys.executable, "-m", "pip", "install", package
+    ])
+
 from db import r, read_table    # Redis connection and MySQL reader
 
 CACHE_SECONDS = 600    # how long data stays in Redis before MySQL is queried again
 
 SOLVER_KEY = "optimizer:results"    # Redis key where optimizer.py saves its results
-#Will need # result_df to hold the coordinates chosen by your model in its .py file
-#from db import r
-#r.set("optimizer:results", result_df[["lat", "lon"]].to_json(orient="records"))
+
+from optimizer import optimize_locations
 
 
 ATTRACTION_TABLE = "boston_attractions"
@@ -61,16 +81,23 @@ def load_points(table_name, include_details=False):
         return pd.read_json(StringIO(cached), orient="split")
 
     df = read_table(table_name)
-    if include_details:
-        df = df.rename(columns={find_column(df, NAME_COLUMNS): "name",
-                                find_column(df, DESCRIPTION_COLUMNS): "Description"})
-        df = df[["name", "Description", "lat", "lon"]]
+
+      # Standardize column names for all applications to use lowercase and strip whitespace
+    df.columns = df.columns.str.strip().str.lower()
+
+    # Rename longitude column to lon
+    df = df.rename(columns={"long": "lon"})
+ 
+    if include_name:
+        df = df.rename(columns={"name": "name"})
+        df = df[["name", "lat", "lon"]]
     else:
-        df = df[["lat", "lon"]]    # only keep what the map needs, to save memory
-    # A missing description shouldn't remove an attraction from the map
-    df = df.dropna(subset=[col for col in df.columns if col != "Description"])
+        df = df[["lat", "lon"]] #keeps only lat and lon columns
+    
+    df = df.dropna()
 
     r.set(key, df.to_json(orient="split", index=False), ex=CACHE_SECONDS)
+
     return df
 
 
@@ -106,16 +133,70 @@ except Exception as error:
     st.error(f"Could not load data. Has mySQL.py been run?\n\n{error}")
     st.stop()
 
-attraction_names = sorted(attractions["name"].astype(str).unique())
-crime_types = list(CRIME_TABLES)
+attraction_names = sorted(attractions["name"].dropna().astype(str).unique().tolist())
+crime_types = list(CRIME_TABLES.keys())
 
-user_attractions = st.sidebar.multiselect("Attractions", attraction_names, default=attraction_names)
-user_crime_type = st.sidebar.multiselect("Crimes To Avoid", crime_types, default=crime_types)
+# Select important attractions
+st.sidebar.subheader("Tourist Attraction Preferences")
 
-# Actually apply filters
-selected_attractions = attractions[attractions["name"].astype(str).isin(user_attractions)]
+selected_attractions = st.sidebar.multiselect("Select your most important attractions:",attraction_names,default=[])
+
+# Assign default weights of 1 to all attractions, which can be adjusted by the user
+attractions["Tourist_Weight"] = 1
+
+# Allow users to adjust selected attraction weights
+if selected_attractions:
+    st.sidebar.subheader("Adjust Importance of Selected Attractions")
+    
+    for attraction in selected_attractions:
+        weight = st.slider(f"Importance of {attraction}",min_value=1, max_value=10,value=5,key=f"weight_{attraction}")
+        
+        attractions.loc[attractions["name"].astype(str) == attraction,"Tourist_Weight"] = weight
+
+# Select crime types to avoid
+user_crime_type = st.sidebar.multiselect("Select crime types to avoid:",crime_types,default=crime_types)
+
+# Apply the filters
+selected_attractions = attractions.copy()
+
 selected_crimes = {crime: crimes[crime] for crime in user_crime_type}
-solver_results = load_solver_results()
+
+# Extract the weights for the selected attractions
+tourist_weights = selected_attractions["Tourist_Weight"].to_numpy()
+
+# Load the solver results from Redis (empty if none are saved yet)
+if st.sidebar.button("Find Best Accommodation Locations"):
+
+    # Combine selected crime datasets into one DataFrame
+    if selected_crimes:
+        crime_data_for_model = pd.concat(
+            selected_crimes.values(),
+            ignore_index=True
+        )
+    else:
+        crime_data_for_model = pd.DataFrame()
+
+    with st.spinner("Optimizing accommodation locations..."):
+
+        solver_results = optimize_locations(
+            tourist_data=selected_attractions,
+            crime_data=crime_data_for_model
+        )
+
+        if solver_results is not None and not solver_results.empty:
+
+            # Save optimization results to Redis
+            r.set(
+                SOLVER_KEY,
+                solver_results.to_json(orient="records")
+            )
+
+            st.success("Optimization completed!")
+            st.write("Recommended accommodation locations:")
+            st.write(solver_results)
+
+        else:
+            st.warning("No optimal solution was found.")
 
 # Map
 # Later layers are drawn on top: crimes--> attractions--> solver results
@@ -126,7 +207,31 @@ for crime in crime_types:
         points = selected_crimes[crime].drop_duplicates()
         layers.append(points.assign(**CRIME_STYLES[crime]))
 layers.append(selected_attractions[["lat", "lon"]].assign(**ATTRACTION_STYLE))
-layers.append(solver_results.assign(**SOLVER_STYLE))
+
+# Load recommended accommodation locations from Redis
+solver_results = load_solver_results()
+
+# Make sure coordinates are numeric
+if not solver_results.empty:
+
+    solver_results["lat"] = pd.to_numeric(
+        solver_results["lat"], errors="coerce"
+    )
+
+    solver_results["lon"] = pd.to_numeric(
+        solver_results["lon"], errors="coerce"
+    )
+
+    solver_results = solver_results.dropna(
+        subset=["lat", "lon"]
+    )
+
+    if not solver_results.empty:
+        layers.append(
+            solver_results.assign(**SOLVER_STYLE)
+        )
+
+st.write("Recommended locations loaded:", len(solver_results))
 
 layers = [layer for layer in layers if not layer.empty]
 
@@ -139,6 +244,15 @@ st.markdown(
 
 if layers:
     map_data = pd.concat(layers, ignore_index=True)
+
+    # Make sure map coordinates and size are numeric
+    map_data["lat"] = pd.to_numeric(map_data["lat"], errors="coerce")
+    map_data["lon"] = pd.to_numeric(map_data["lon"], errors="coerce")
+    map_data["size"] = pd.to_numeric(map_data["size"], errors="coerce")
+
+    # Remove rows with invalid coordinates
+    map_data = map_data.dropna(subset=["lat", "lon"])
+    
     st.map(map_data, latitude="lat", longitude="lon", color="color", size="size")
 else:
     st.info("Nothing to show. Select at least one attraction or crime type.")
