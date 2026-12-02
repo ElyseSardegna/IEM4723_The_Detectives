@@ -104,9 +104,6 @@ def optimize_locations(
     if tourist_data.empty:
         raise ValueError("No valid tourist attraction coordinates.")
 
-    if len(tourist_data) < total_facilities:
-        raise ValueError("Not enough tourist attractions.")
-
     # Extract streamlit attraction weights if available, otherwise default to 1 for all attractions
 
     if "tourist_weight" in tourist_data.columns:

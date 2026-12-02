@@ -181,27 +181,12 @@ else:
 
 # First tab: Selected attraction descriptions and map
 with tab_weights:
-    # Attraction descriptions
-    st.subheader("Learn about an attraction")
-    asked_attraction = st.selectbox("Which attraction would you like described?", attraction_names,index=None, placeholder="Type or choose an attraction")
-    if asked_attraction:
-        description = load_description(asked_attraction)
-        if description:
-            st.markdown(f"**{asked_attraction}**")
-            st.write(description)
-    else:
-            st.info(f"No description is available for {asked_attraction}.")
-
-
-            ####weights here
 
     st.header("Your Selected Tourist Attractions")
 
     if not selected_attractions.empty:
-
         # Display a map containing only selected attractions
         st.subheader("Map of Your Selected Attractions")
-
         attraction_map = selected_attractions[["lat", "lon"]].copy()
 
         attraction_map["lat"] = pd.to_numeric(
@@ -257,14 +242,9 @@ if st.button("Find Best Accommodation Locations"):
         & valid_tourist_data["lon"].between(-71.20, -70.90)
     ].copy()
 
-    # Check that at least 3 valid attractions remain
-    if len(valid_tourist_data) < 3:
-
-        st.warning(
-            f"You selected {len(selected_attractions)} attractions, "
-            f"but only {len(valid_tourist_data)} have valid coordinates "
-            "within the Boston study area. Please select at least 3 valid attractions."
-        )
+    # Check that at least 1 valid attraction remains
+    if len(valid_tourist_data) < 1:
+        st.warning("Please select at least one valid tourist attraction.")
 
     else:
 
