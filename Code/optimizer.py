@@ -7,6 +7,7 @@ import shapely
 
 from gurobipy import GRB
 from shapely.geometry import Point, MultiPoint
+from scipy.spatial import cKDTree
 from scipy.spatial.distance import cdist
 
 
@@ -16,7 +17,8 @@ def optimize_locations(
     total_facilities=3,
     grid_spacing=250,
     max_candidates=10,
-    crime_radius_m=500
+    crime_radius_m=500,
+    max_crime_distance_m=200
 ):
     
     # Copy and clean data
@@ -167,8 +169,25 @@ def optimize_locations(
         crs="EPSG:26986"
     )
 
+    # Keep only candidates within max_crime_distance_m of a crime incident.
+    # This removes grid points outside Boston (water, neighboring towns),
+    # since the crime data only covers Boston. It is applied before the
+    # candidate limit so that every remaining candidate is usable.
+    if len(crime_xy) > 0:
+
+        nearest_crime_distance, _ = cKDTree(crime_xy).query(
+            shapely.get_coordinates(candidate_locations.geometry.values)
+        )
+
+        candidate_locations = candidate_locations[
+            nearest_crime_distance <= max_crime_distance_m
+        ].copy()
+
     if len(candidate_locations) < total_facilities:
-        raise ValueError("Not enough candidate locations.")
+        raise ValueError(
+            f"Not enough candidate locations within {max_crime_distance_m} m "
+            "of a crime incident."
+        )
 
     # Retain your restricted-license candidate limit
     if len(candidate_locations) > max_candidates:

@@ -33,12 +33,13 @@ NAME_COLUMNS = ["name", "attraction", "attraction name", "attraction_name", "tit
 DESCRIPTION_COLUMNS = ["description"]    # lowercase: find_column ignores the table's capitals
 
 # Map styling
-ATTRACTION_STYLE = {"color": "#00A650FF", "size": 80}
+# The last two digits of each color set its opacity (00 = invisible, FF = solid)
+ATTRACTION_STYLE = {"color": "#00A65099", "size": 80}
 CRIME_STYLES = {
-    "Violent": {"color": "#E31A1C80", "size": 15},
-    "Nonviolent": {"color": "#FF8C0080", "size": 15},
+    "Violent": {"color": "#E31A1C40", "size": 15},
+    "Nonviolent": {"color": "#FF8C0040", "size": 15},
 }
-SOLVER_STYLE = {"color": "#0057FFFF", "size": 250}
+SOLVER_STYLE = {"color": "#0057FF80", "size": 250}
 
 
 # Data loading
