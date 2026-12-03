@@ -8,6 +8,7 @@
 import json
 from io import StringIO
 
+import altair as alt
 import pandas as pd
 import streamlit as st
 import numpy as np
@@ -85,6 +86,83 @@ def load_points(table_name, include_details=False):
 
     return df
 
+def load_crime_details(table_name):
+    """Get each incident's street and type, from Redis if cached, otherwise from MySQL."""
+    key = cache_key(f"details:{table_name}")
+    cached = r.get(key)
+    if cached is not None:
+        return pd.read_json(StringIO(cached), orient="split")
+
+    df = read_table(table_name)
+    df.columns = df.columns.str.strip().str.lower()
+    df = df[["street", "type"]].copy()
+
+    # Some streets have a city and zip code on extra lines, so keep only the first line
+    df["street"] = (df["street"].str.strip()
+                    .str.split(r"[\r\n]", regex=True).str[0]
+                    .str.replace(r"\s+", " ", regex=True)
+                    .str.strip().str.upper())
+    df["type"] = df["type"].str.strip()
+
+    r.set(key, df.to_json(orient="split", index=False), ex=CACHE_SECONDS)
+
+    return df
+
+def count_by_street(incidents):
+    #One row per street, with a column for each crime category and a total
+    counts = pd.crosstab(incidents["street"], incidents["category"])
+    counts["Total"] = counts.sum(axis=1)
+    counts = counts.sort_values("Total", ascending=False).reset_index()
+    counts.columns.name = None
+    return counts.rename(columns={"street": "Street"})
+
+def count_by_type(incidents):
+    #One row per type of crime, most common first
+    counts = incidents.groupby(["type", "category"]).size().reset_index(name="Number of Crimes")
+    counts = counts.sort_values("Number of Crimes", ascending=False)
+    return counts.rename(columns={"type": "Type of Crime", "category": "Category"})
+
+def crime_bar_chart(data, label_column, count_column):
+    #Horizontal bars, longest at the top, colored by crime category like the map
+    categories = list(CRIME_STYLES)
+    colors = [CRIME_STYLES[c]["color"][:7] for c in categories]    # [:7] drops the map's opacity
+
+    return (
+        alt.Chart(data)
+        .mark_bar(cornerRadiusEnd=4)
+        .encode(
+            x=alt.X(f"sum({count_column}):Q", title="Number of crimes"),
+            y=alt.Y(f"{label_column}:N", title=None,
+                    sort=alt.EncodingSortField(field=count_column, op="sum", order="descending"),
+                    axis=alt.Axis(labelLimit=320, labelOverlap=False)),
+            color=alt.Color("Category:N", title=None,
+                            scale=alt.Scale(domain=categories, range=colors),
+                            legend=alt.Legend(orient="top")),
+            tooltip=[alt.Tooltip(f"{label_column}:N"),
+                     alt.Tooltip("Category:N"),
+                     alt.Tooltip(f"{count_column}:Q", title="Number of crimes", format=",")],
+        )
+        .properties(height=alt.Step(24))    # each bar gets the same room, however many there are
+    )
+
+@st.fragment
+def street_section(incidents):
+    #A fragment, so moving the slider redraws only this section
+    st.subheader("Number of Crimes on Each Street")
+    counts = count_by_street(incidents)
+    shown = st.slider("Number of streets to show", min_value=5, max_value=50, value=15, step=5)
+    st.caption(f"The {shown} streets with the most crimes, out of {len(counts):,}")
+
+    # Reshape to one row per street and category, which is what the chart needs
+    top = counts.head(shown).drop(columns="Total").melt(
+        id_vars="Street", var_name="Category", value_name="Number of Crimes")
+    top = top[top["Number of Crimes"] > 0]
+
+    st.altair_chart(crime_bar_chart(top, "Street", "Number of Crimes"), width="stretch")
+
+    with st.expander("See all streets as a table"):
+        st.dataframe(counts, hide_index=True)
+
 def load_description(attraction_name):
     #Look up an attraction's description from attractions table
     # load_points refills the cache from MySQL if it has expired
@@ -119,19 +197,17 @@ st.title("Where to stay in Boston")
 st.caption("Based on proximity to attractions and distance from crime-ridden areas")
 
 # Create dashboard tabs
-tab_weights, tab_map = st.tabs([
+tab_weights, tab_map, tab_stats = st.tabs([
     "Attraction Information",
-    "Map of Recommended Locations"
+    "Map of Recommended Locations",
+    "Crime Statistics"
 ])
 
 st.sidebar.header("Filters")
-if st.sidebar.button("Reload data"):
-    r.delete(*[cache_key(t) for t in [ATTRACTION_TABLE, *CRIME_TABLES.values()]])
-    st.cache_data.clear()
-
 try:
     attractions = load_points(ATTRACTION_TABLE, include_details=True)
     crimes = {crime: load_points(table) for crime, table in CRIME_TABLES.items()}
+    crime_details = {crime: load_crime_details(table) for crime, table in CRIME_TABLES.items()}
 except Exception as error:
     st.error(f"Could not load data. Has mySQL.py been run?\n\n{error}")
     st.stop()
@@ -213,7 +289,35 @@ with tab_weights:
 
         if not attraction_map.empty:
 
+            # Attractions not chosen in the sidebar
+            # (empty when nothing is chosen, since every attraction is then in use)
+            unselected_map = attractions.loc[
+                ~attractions.index.isin(selected_attractions.index),
+                ["name", "lat", "lon"]
+            ].copy()
+
+            unselected_map["lat"] = pd.to_numeric(
+                unselected_map["lat"], errors="coerce"
+            )
+
+            unselected_map["lon"] = pd.to_numeric(
+                unselected_map["lon"], errors="coerce"
+            )
+
+            unselected_map = unselected_map.dropna(
+                subset=["lat", "lon"]
+            )
+
             # Create map points with hover labels
+            unselected_layer = pdk.Layer(
+                "ScatterplotLayer",
+                data=unselected_map,
+                get_position="[lon, lat]",
+                get_radius=100,
+                get_fill_color=[160, 160, 160, 130],    # translucent light gray
+                pickable=True,
+            )
+
             attraction_layer = pdk.Layer(
                 "ScatterplotLayer",
                 data=attraction_map,
@@ -234,7 +338,7 @@ with tab_weights:
 
             # Build the map
             attraction_deck = pdk.Deck(
-                layers=[attraction_layer],
+                layers=[unselected_layer, attraction_layer],    # selected dots drawn on top
                 initial_view_state=pdk.ViewState(
                     latitude=attraction_map["lat"].mean(),
                     longitude=attraction_map["lon"].mean(),
@@ -258,73 +362,73 @@ selected_crimes = {
 # Extract the weights for the selected attractions
 tourist_weights = selected_attractions["Tourist_Weight"].to_numpy()
 
-# Run optimization
-if st.button("Find Best Accommodation Locations"):
-
-    # Clean and validate selected tourist attractions
-    valid_tourist_data = selected_attractions.copy()
-
-    valid_tourist_data["lat"] = pd.to_numeric(
-        valid_tourist_data["lat"], errors="coerce"
-    )
-
-    valid_tourist_data["lon"] = pd.to_numeric(
-        valid_tourist_data["lon"], errors="coerce"
-    )
-
-    # Remove attractions with missing coordinates
-    valid_tourist_data = valid_tourist_data.dropna(
-        subset=["lat", "lon"]
-    )
-
-    # Keep attractions within Boston boundaries
-    valid_tourist_data = valid_tourist_data[
-        valid_tourist_data["lat"].between(42.20, 42.45)
-        & valid_tourist_data["lon"].between(-71.20, -70.90)
-    ].copy()
-
-    # Check that at least 1 valid attraction remains
-    if len(valid_tourist_data) < 1:
-        st.warning("Please select at least one valid tourist attraction.")
-
-    else:
-
-        # Combine selected crime datasets into one DataFrame
-        if selected_crimes:
-            crime_data_for_model = pd.concat(
-                selected_crimes.values(),
-                ignore_index=True
-            )
-        else:
-            crime_data_for_model = pd.DataFrame()
-
-        with st.spinner("Optimizing accommodation locations..."):
-
-            solver_results = optimize_locations(
-                tourist_data=valid_tourist_data,
-                crime_data=crime_data_for_model
-            )
-
-            if solver_results is not None and not solver_results.empty:
-
-                # Save optimization results to Redis
-                r.set(
-                    SOLVER_KEY,
-                    solver_results.to_json(orient="records")
-                )
-
-                st.success("Optimization completed!")
-
-                st.write("Recommended accommodation locations:")
-                st.write(solver_results)
-
-            else:
-                st.warning("No optimal solution was found.")
-
 # Second tab: Full map with attractions, crimes, and recommended locations
 with tab_map:
 
     st.header("Optimal Locations Map")
+
+    # Run optimization
+    if st.button("Find Best Accommodation Locations"):
+
+        # Clean and validate selected tourist attractions
+        valid_tourist_data = selected_attractions.copy()
+
+        valid_tourist_data["lat"] = pd.to_numeric(
+            valid_tourist_data["lat"], errors="coerce"
+        )
+
+        valid_tourist_data["lon"] = pd.to_numeric(
+            valid_tourist_data["lon"], errors="coerce"
+        )
+
+        # Remove attractions with missing coordinates
+        valid_tourist_data = valid_tourist_data.dropna(
+            subset=["lat", "lon"]
+        )
+
+        # Keep attractions within Boston boundaries
+        valid_tourist_data = valid_tourist_data[
+            valid_tourist_data["lat"].between(42.20, 42.45)
+            & valid_tourist_data["lon"].between(-71.20, -70.90)
+        ].copy()
+
+        # Check that at least 1 valid attraction remains
+        if len(valid_tourist_data) < 1:
+            st.warning("Please select at least one valid tourist attraction.")
+
+        else:
+
+            # Combine selected crime datasets into one DataFrame
+            if selected_crimes:
+                crime_data_for_model = pd.concat(
+                    selected_crimes.values(),
+                    ignore_index=True
+                )
+            else:
+                crime_data_for_model = pd.DataFrame()
+
+            with st.spinner("Optimizing accommodation locations..."):
+
+                solver_results = optimize_locations(
+                    tourist_data=valid_tourist_data,
+                    crime_data=crime_data_for_model
+                )
+
+                if solver_results is not None and not solver_results.empty:
+
+                    # Save optimization results to Redis
+                    r.set(
+                        SOLVER_KEY,
+                        solver_results.to_json(orient="records")
+                    )
+
+                    st.success("Optimization completed!")
+
+                    st.write("Recommended accommodation locations:")
+                    st.write(solver_results)
+
+                else:
+                    st.warning("No optimal solution was found.")
 
     # Later layers are drawn on top: crimes --> attractions --> solver results
     layers = []
@@ -411,3 +515,31 @@ with tab_map:
 
     else:
         st.info("Nothing to show. Select at least one attraction or crime type.")
+
+# Third tab: Crime counts by street and by type
+with tab_stats:
+
+    st.header("Crime Statistics")
+
+    if user_crime_type:
+
+        # Combine the crime categories chosen in the sidebar
+        incidents = pd.concat(
+            [crime_details[crime].assign(category=crime) for crime in user_crime_type],
+            ignore_index=True
+        )
+
+        st.caption(f"{len(incidents):,} incidents in the selected crime categories")
+
+        street_section(incidents)
+
+        st.subheader("Number of Each Type of Crime")
+        type_counts = count_by_type(incidents)
+        st.altair_chart(crime_bar_chart(type_counts, "Type of Crime", "Number of Crimes"),
+                        width="stretch")
+
+        with st.expander("See crime types as a table"):
+            st.dataframe(type_counts, hide_index=True)
+
+    else:
+        st.info("Select at least one crime type in the sidebar to see statistics.")
