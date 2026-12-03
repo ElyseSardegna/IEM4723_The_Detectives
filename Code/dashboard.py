@@ -45,7 +45,8 @@ SOLVER_STYLE = {"color": "#0057FF80", "size": 250}
 
 # Data loading
 def cache_key(table_name):
-    return f"dashboard:{table_name}"
+    # "v2" skips data cached before crime dates were kept
+    return f"dashboard:v2:{table_name}"
 
 
 def find_column(df, accepted_names):
@@ -77,7 +78,7 @@ def load_points(table_name, include_details=False):
                                 find_column(df, DESCRIPTION_COLUMNS): "Description"})
         df = df[["name", "Description", "lat", "lon"]]
     else:
-        df = df[["lat", "lon"]]    # keeps only lat and lon columns
+        df = df[["lat", "lon", "date"]]    # every other table loaded here is a crime table
 
     # A missing description shouldn't remove an attraction from the map
     df = df.dropna(subset=[col for col in df.columns if col != "Description"])
@@ -87,7 +88,7 @@ def load_points(table_name, include_details=False):
     return df
 
 def load_crime_details(table_name):
-    """Get each incident's street and type, from Redis if cached, otherwise from MySQL."""
+    """Get each incident's street, type and date, from Redis if cached, otherwise from MySQL."""
     key = cache_key(f"details:{table_name}")
     cached = r.get(key)
     if cached is not None:
@@ -95,7 +96,7 @@ def load_crime_details(table_name):
 
     df = read_table(table_name)
     df.columns = df.columns.str.strip().str.lower()
-    df = df[["street", "type"]].copy()
+    df = df[["street", "type", "date"]].copy()
 
     # Some streets have a city and zip code on extra lines, so keep only the first line
     df["street"] = (df["street"].str.strip()
@@ -107,6 +108,14 @@ def load_crime_details(table_name):
     r.set(key, df.to_json(orient="split", index=False), ex=CACHE_SECONDS)
 
     return df
+
+def crime_dates(df):
+    #The calendar day of each incident
+    return pd.to_datetime(df["date"], utc=True, errors="coerce").dt.date
+
+def filter_by_date(df, start, end):
+    #Keep incidents that happened from start through end, including both days
+    return df[crime_dates(df).between(start, end)]
 
 def count_by_street(incidents):
     #One row per street, with a column for each crime category and a total
@@ -151,6 +160,7 @@ def street_section(incidents):
     st.subheader("Number of Crimes on Each Street")
     counts = count_by_street(incidents)
     shown = st.slider("Number of streets to show", min_value=5, max_value=50, value=15, step=5)
+    shown = min(shown, len(counts))    # a short time period may have only a few streets
     st.caption(f"The {shown} streets with the most crimes, out of {len(counts):,}")
 
     # Reshape to one row per street and category, which is what the chart needs
@@ -218,6 +228,25 @@ crime_types = list(CRIME_TABLES.keys())
 # Select crime types to avoid
 user_crime_type = st.sidebar.multiselect("Select crime types to avoid:",crime_types,default=crime_types)
 
+# Select the time period of crimes to include
+all_dates = pd.concat([crime_dates(df) for df in crimes.values()]).dropna()
+first_date, last_date = all_dates.min(), all_dates.max()
+
+start_date, end_date = st.sidebar.slider(
+    "Select the time period of crimes:",
+    min_value=first_date,
+    max_value=last_date,
+    value=(first_date, last_date),    # starts with every crime included
+    format="MMM D, YYYY",
+)
+
+crimes = {crime: filter_by_date(df, start_date, end_date) for crime, df in crimes.items()}
+crime_details = {crime: filter_by_date(df, start_date, end_date)
+                 for crime, df in crime_details.items()}
+
+shown_crimes = sum(len(crimes[crime]) for crime in user_crime_type)
+st.sidebar.caption(f"{shown_crimes:,} crimes in this time period")
+
 # Select important attractions
 st.sidebar.subheader("Tourist Attraction Preferences")
 
@@ -238,6 +267,10 @@ if selected_attraction_names:
 
 
 # Apply the filters
+selected_crimes = {
+    crime: crimes[crime] for crime in user_crime_type
+}
+
 # Determine which attractions the optimizer should use
 if selected_attraction_names:
 
@@ -270,6 +303,8 @@ with tab_weights:
 
         # Display a map containing only selected attractions
         st.subheader("Map of Your Selected Attractions")
+
+        show_crimes = st.toggle("Show crime points")
 
         attraction_map = selected_attractions[
             ["name", "lat", "lon"]
@@ -327,6 +362,35 @@ with tab_weights:
                 pickable=True,
             )
 
+            # Crime points follow the crime types and time period chosen in the sidebar
+            crime_layers = []
+
+            if show_crimes:
+                for crime, df in selected_crimes.items():
+
+                    # Turn the "#RRGGBBAA" color into the [R, G, B, A] list pydeck needs
+                    color = list(bytes.fromhex(CRIME_STYLES[crime]["color"][1:]))
+
+                    crime_layers.append(pdk.Layer(
+                        "ScatterplotLayer",
+                        data=df[["lat", "lon"]].drop_duplicates(),
+                        get_position="[lon, lat]",
+                        get_radius=CRIME_STYLES[crime]["size"],
+                        radius_min_pixels=2,    # keeps the dots visible when zoomed out
+                        get_fill_color=color,
+                    ))
+
+                if selected_crimes:
+                    st.markdown(
+                        ":green[●] Selected attractions  \n"
+                        + "  \n".join(
+                            f":{'red' if crime == 'Violent' else 'orange'}[●] {crime} crimes"
+                            for crime in selected_crimes
+                        )
+                    )
+                else:
+                    st.info("Select at least one crime type in the sidebar to see crime points.")
+
             # Display attraction name when hovering over a dot
             tooltip = {
                 "html": "<b>{name}</b>",
@@ -338,7 +402,8 @@ with tab_weights:
 
             # Build the map
             attraction_deck = pdk.Deck(
-                layers=[unselected_layer, attraction_layer],    # selected dots drawn on top
+                # Later layers are drawn on top: crimes --> other attractions --> selected
+                layers=[*crime_layers, unselected_layer, attraction_layer],
                 initial_view_state=pdk.ViewState(
                     latitude=attraction_map["lat"].mean(),
                     longitude=attraction_map["lon"].mean(),
@@ -354,10 +419,6 @@ with tab_weights:
     else:
         st.info("Select one or more tourist attractions using the sidebar.")
 
-
-selected_crimes = {
-    crime: crimes[crime] for crime in user_crime_type
-}
 
 # Extract the weights for the selected attractions
 tourist_weights = selected_attractions["Tourist_Weight"].to_numpy()
@@ -437,7 +498,7 @@ with tab_map:
         if crime in selected_crimes:
 
             # Remove duplicate crime coordinates
-            points = selected_crimes[crime].drop_duplicates()
+            points = selected_crimes[crime][["lat", "lon"]].drop_duplicates()
 
             layers.append(points.assign(**CRIME_STYLES[crime]))
 
@@ -521,7 +582,13 @@ with tab_stats:
 
     st.header("Crime Statistics")
 
-    if user_crime_type:
+    if not user_crime_type:
+        st.info("Select at least one crime type in the sidebar to see statistics.")
+
+    elif shown_crimes == 0:
+        st.info("No crimes in this time period. Widen the time slider in the sidebar.")
+
+    else:
 
         # Combine the crime categories chosen in the sidebar
         incidents = pd.concat(
@@ -540,6 +607,3 @@ with tab_stats:
 
         with st.expander("See crime types as a table"):
             st.dataframe(type_counts, hide_index=True)
-
-    else:
-        st.info("Select at least one crime type in the sidebar to see statistics.")
