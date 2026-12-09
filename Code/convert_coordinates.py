@@ -1,7 +1,11 @@
-import pandas as pd
 import re
+from pathlib import Path
+import pandas as pd
 
-d = pd.read_csv('data/Violent_Missing_Coordinates.csv', encoding='cp1252')
+# Data folder is ../Data relative to this script, so it works from any directory
+DATA = Path(__file__).resolve().parent.parent / 'Data'
+
+d = pd.read_csv(DATA / 'Violent_Missing_Coordinates.csv', encoding='cp1252')
 
 def convert_coordinate(value):
     s = str(value).strip()
@@ -23,7 +27,7 @@ def convert_coordinate(value):
 d['Lat'] = d['Lat'].apply(convert_coordinate)
 d['Long'] = d['Long'].apply(convert_coordinate)
 
-d.to_csv('data/Violent_Missing_Coordinates_Converted.csv', index=False)
+d.to_csv(DATA / 'Violent_Missing_Coordinates_Converted.csv', index=False)
 
 print('Total records:', len(d))
 print('Missing coordinates:', d[['Lat', 'Long']].isna().any(axis=1).sum())

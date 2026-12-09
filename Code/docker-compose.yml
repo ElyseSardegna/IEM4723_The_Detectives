@@ -10,6 +10,10 @@ x-app-build: &app-build
   context: ..
   dockerfile: Code/Dockerfile
 
+# Gurobi license is OPTIONAL. If Code/gurobi.lic exists it is picked up through the
+# ".:/home/jovyan/iem4723/" mount. If it is missing, everything else still runs and
+# the dashboard tells the user the optimizer is disabled.
+
 services:
   mysql:
     image: mysql:latest
@@ -84,11 +88,10 @@ services:
     environment:
       JUPYTER_ENABLE_LAB: "yes"
       JUPYTER_TOKEN: "OSUGoPokes"
-      GRB_LICENSE_FILE: /opt/gurobi/gurobi.lic
+      GRB_LICENSE_FILE: /home/jovyan/iem4723/gurobi.lic
     volumes:
+      # also exposes Code/gurobi.lic if it exists (optional, see note at top)
       - .:/home/jovyan/iem4723/
-      # gurobi WLS academic license file, read-only, kept outside the image for safety
-      - ./gurobi.lic:/opt/gurobi/gurobi.lic:ro
     depends_on:
       mysql:
         condition: service_healthy
@@ -103,11 +106,10 @@ services:
     ports:
       - "5555:8501"
     environment:
-      GRB_LICENSE_FILE: /opt/gurobi/gurobi.lic
+      GRB_LICENSE_FILE: /home/jovyan/iem4723/gurobi.lic
     volumes:
       - .:/home/jovyan/iem4723/
       - ../Data:/home/jovyan/data:ro
-      - ./gurobi.lic:/opt/gurobi/gurobi.lic:ro
     command:
       - streamlit
       - run

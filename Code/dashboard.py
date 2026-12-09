@@ -14,15 +14,25 @@ import streamlit as st
 import numpy as np
 import pydeck as pdk
 
-
 from db import r, read_table    # Redis connection and MySQL reader
 
-CACHE_SECONDS = 600    # how long data stays in Redis before MySQL is queried again
-
+CACHE_SECONDS = 600    # how long data stays in Redis before MySQL is queried again/data is refreshed
 SOLVER_KEY = "optimizer:results"    # Redis key where optimizer.py saves its results
 
 from optimizer import optimize_locations
+@st.cache_resource
 
+def gurobi_license_available():
+    #True if Gurobi can start with a valid license (Code/gurobi.lic), False otherwise
+    try:
+        import gurobipy as gp
+        with gp.Env():
+            pass
+        return True
+    except Exception:
+        return False
+
+GUROBI_OK = gurobi_license_available()
 
 ATTRACTION_TABLE = "boston_attractions"
 CRIME_TABLES = {
@@ -34,7 +44,7 @@ NAME_COLUMNS = ["name", "attraction", "attraction name", "attraction_name", "tit
 DESCRIPTION_COLUMNS = ["description"]    # lowercase: find_column ignores the table's capitals
 
 # Map styling
-# The last two digits of each color set its opacity (00 = invisible, FF = solid)
+# Points are fairly transparent, so users can see road and neighborhood names underneath
 ATTRACTION_STYLE = {"color": "#00A65099", "size": 80}
 CRIME_STYLES = {
     "Violent": {"color": "#E31A1C40", "size": 15},
@@ -67,7 +77,7 @@ def load_points(table_name, include_details=False):
 
     df = read_table(table_name)
 
-      # Standardize column names for all applications to use lowercase and strip whitespace
+    # Standardize column names - lowercase and strip whitespace
     df.columns = df.columns.str.strip().str.lower()
 
     # Rename longitude column to lon
@@ -88,7 +98,7 @@ def load_points(table_name, include_details=False):
     return df
 
 def load_crime_details(table_name):
-    """Get each incident's street, type and date, from Redis if cached, otherwise from MySQL."""
+    #Get each incident's street, type and date, from Redis if cached or from mySQL
     key = cache_key(f"details:{table_name}")
     cached = r.get(key)
     if cached is not None:
@@ -106,15 +116,14 @@ def load_crime_details(table_name):
     df["type"] = df["type"].str.strip()
 
     r.set(key, df.to_json(orient="split", index=False), ex=CACHE_SECONDS)
-
     return df
 
 def crime_dates(df):
-    #The calendar day of each incident
+    # standardize to calendar day of each incident
     return pd.to_datetime(df["date"], utc=True, errors="coerce").dt.date
 
 def filter_by_date(df, start, end):
-    #Keep incidents that happened from start through end, including both days
+    #Keep incidents that happened from user-selected start through end. Includes endpoints
     return df[crime_dates(df).between(start, end)]
 
 def count_by_street(incidents):
@@ -134,7 +143,7 @@ def count_by_type(incidents):
 def crime_bar_chart(data, label_column, count_column):
     #Horizontal bars, longest at the top, colored by crime category like the map
     categories = list(CRIME_STYLES)
-    colors = [CRIME_STYLES[c]["color"][:7] for c in categories]    # [:7] drops the map's opacity
+    colors = [CRIME_STYLES[c]["color"][:7] for c in categories]    # [:7] drops map's opacity
 
     return (
         alt.Chart(data)
@@ -156,14 +165,14 @@ def crime_bar_chart(data, label_column, count_column):
 
 @st.fragment
 def street_section(incidents):
-    #A fragment, so moving the slider redraws only this section
+    #Fragment, so moving the slider redraws only this section, not the maps
     st.subheader("Number of Crimes on Each Street")
     counts = count_by_street(incidents)
     shown = st.slider("Number of streets to show", min_value=5, max_value=50, value=15, step=5)
     shown = min(shown, len(counts))    # a short time period may have only a few streets
     st.caption(f"The {shown} streets with the most crimes, out of {len(counts):,}")
 
-    # Reshape to one row per street and category, which is what the chart needs
+    #Reshape to one row per street and category
     top = counts.head(shown).drop(columns="Total").melt(
         id_vars="Street", var_name="Category", value_name="Number of Crimes")
     top = top[top["Number of Crimes"] > 0]
@@ -175,6 +184,7 @@ def street_section(incidents):
 
 def load_description(attraction_name):
     #Look up an attraction's description from attractions table
+    #there's potential here to connect an agent to answer better attraction questions
     # load_points refills the cache from MySQL if it has expired
     data = load_points(ATTRACTION_TABLE, include_details=True)
     matches = data.loc[data["name"].astype(str) == attraction_name, "Description"].dropna()
@@ -261,10 +271,7 @@ if selected_attraction_names:
     
     for attraction in selected_attraction_names:
         weight = st.sidebar.slider(f"Importance of {attraction}",min_value=1, max_value=10,value=5,key=f"weight_{attraction}")
-        
         attractions.loc[attractions["name"].astype(str) == attraction,"Tourist_Weight"] = weight
-
-
 
 # Apply the filters
 selected_crimes = {
@@ -280,7 +287,6 @@ if selected_attraction_names:
     ].copy()
 
 else:
-
     # If the user makes no selections, use all available attractions
     selected_attractions = attractions.copy()
 
@@ -293,17 +299,14 @@ else:
 
 # First tab: Selected attraction descriptions and map
 with tab_weights:
-
     # Attraction descriptions
     description_section()
 
     st.header("Your Selected Tourist Attractions")
 
     if not selected_attractions.empty:
-
         # Display a map containing only selected attractions
         st.subheader("Map of Your Selected Attractions")
-
         show_crimes = st.toggle("Show crime points")
 
         attraction_map = selected_attractions[
@@ -323,9 +326,8 @@ with tab_weights:
         )
 
         if not attraction_map.empty:
-
             # Attractions not chosen in the sidebar
-            # (empty when nothing is chosen, since every attraction is then in use)
+            # (empty when nothing is chosen, since every attraction is in use)
             unselected_map = attractions.loc[
                 ~attractions.index.isin(selected_attractions.index),
                 ["name", "lat", "lon"]
@@ -342,7 +344,6 @@ with tab_weights:
             unselected_map = unselected_map.dropna(
                 subset=["lat", "lon"]
             )
-
             # Create map points with hover labels
             unselected_layer = pdk.Layer(
                 "ScatterplotLayer",
@@ -352,7 +353,6 @@ with tab_weights:
                 get_fill_color=[160, 160, 160, 130],    # translucent light gray
                 pickable=True,
             )
-
             attraction_layer = pdk.Layer(
                 "ScatterplotLayer",
                 data=attraction_map,
@@ -361,7 +361,6 @@ with tab_weights:
                 get_fill_color=[0, 180, 0, 180],
                 pickable=True,
             )
-
             # Crime points follow the crime types and time period chosen in the sidebar
             crime_layers = []
 
@@ -413,39 +412,39 @@ with tab_weights:
                 map_style="https://basemaps.cartocdn.com/gl/positron-gl-style/style.json",
                 tooltip=tooltip,
             )
-
             st.pydeck_chart(attraction_deck)
-
     else:
         st.info("Select one or more tourist attractions using the sidebar.")
 
 
 # Extract the weights for the selected attractions
 tourist_weights = selected_attractions["Tourist_Weight"].to_numpy()
-
 # Second tab: Full map with attractions, crimes, and recommended locations
 with tab_map:
 
     st.header("Optimal Locations Map")
 
-    # Run optimization
-    if st.button("Find Best Accommodation Locations"):
+    # Run optimization (only possible with a Gurobi license)
+    if not GUROBI_OK:
+        st.warning(
+            "No Gurobi software license was found, so the optimizer is disabled. "
+            "Add a license file named gurobi.lic to the Code folder and restart "
+            "(docker compose up -d) to enable it. The rest of the dashboard works normally."
+        )
+
+    elif st.button("Find Best Accommodation Locations"):
 
         # Clean and validate selected tourist attractions
         valid_tourist_data = selected_attractions.copy()
-
         valid_tourist_data["lat"] = pd.to_numeric(
-            valid_tourist_data["lat"], errors="coerce"
-        )
+            valid_tourist_data["lat"], errors="coerce")
 
         valid_tourist_data["lon"] = pd.to_numeric(
-            valid_tourist_data["lon"], errors="coerce"
-        )
+            valid_tourist_data["lon"], errors="coerce")
 
         # Remove attractions with missing coordinates
         valid_tourist_data = valid_tourist_data.dropna(
-            subset=["lat", "lon"]
-        )
+            subset=["lat", "lon"])
 
         # Keep attractions within Boston boundaries
         valid_tourist_data = valid_tourist_data[
@@ -453,12 +452,11 @@ with tab_map:
             & valid_tourist_data["lon"].between(-71.20, -70.90)
         ].copy()
 
-        # Check that at least 1 valid attraction remains
+        # Check at least 1 valid attraction remains
         if len(valid_tourist_data) < 1:
             st.warning("Please select at least one valid tourist attraction.")
 
         else:
-
             # Combine selected crime datasets into one DataFrame
             if selected_crimes:
                 crime_data_for_model = pd.concat(
@@ -469,11 +467,9 @@ with tab_map:
                 crime_data_for_model = pd.DataFrame()
 
             with st.spinner("Optimizing accommodation locations..."):
-
                 solver_results = optimize_locations(
                     tourist_data=valid_tourist_data,
-                    crime_data=crime_data_for_model
-                )
+                    crime_data=crime_data_for_model)
 
                 if solver_results is not None and not solver_results.empty:
 
@@ -484,10 +480,8 @@ with tab_map:
                     )
 
                     st.success("Optimization completed!")
-
                     st.write("Recommended accommodation locations:")
                     st.write(solver_results)
-
                 else:
                     st.warning("No optimal solution was found.")
 
@@ -496,7 +490,6 @@ with tab_map:
 
     for crime in crime_types:
         if crime in selected_crimes:
-
             # Remove duplicate crime coordinates
             points = selected_crimes[crime][["lat", "lon"]].drop_duplicates()
 
@@ -504,8 +497,7 @@ with tab_map:
 
     # Add selected tourist attractions
     layers.append(
-        selected_attractions[["lat", "lon"]].assign(**ATTRACTION_STYLE)
-    )
+        selected_attractions[["lat", "lon"]].assign(**ATTRACTION_STYLE))
 
     # Load recommended accommodation locations from Redis
     solver_results = load_solver_results()
@@ -514,16 +506,13 @@ with tab_map:
     if not solver_results.empty:
 
         solver_results["lat"] = pd.to_numeric(
-            solver_results["lat"], errors="coerce"
-        )
+            solver_results["lat"], errors="coerce")
 
         solver_results["lon"] = pd.to_numeric(
-            solver_results["lon"], errors="coerce"
-        )
+            solver_results["lon"], errors="coerce")
 
         solver_results = solver_results.dropna(
-            subset=["lat", "lon"]
-        )
+            subset=["lat", "lon"])
 
         if not solver_results.empty:
             layers.append(
@@ -531,7 +520,6 @@ with tab_map:
             )
 
     st.write("Recommended locations loaded:", len(solver_results))
-
     # Remove empty layers
     layers = [layer for layer in layers if not layer.empty]
 
@@ -545,26 +533,21 @@ with tab_map:
 
     # Display map
     if layers:
-
         map_data = pd.concat(layers, ignore_index=True)
 
         # Make sure map coordinates and size are numeric
         map_data["lat"] = pd.to_numeric(
-            map_data["lat"], errors="coerce"
-        )
+            map_data["lat"], errors="coerce")
 
         map_data["lon"] = pd.to_numeric(
-            map_data["lon"], errors="coerce"
-        )
+            map_data["lon"], errors="coerce")
 
         map_data["size"] = pd.to_numeric(
-            map_data["size"], errors="coerce"
-        )
+            map_data["size"], errors="coerce")
 
         # Remove rows with invalid coordinates
         map_data = map_data.dropna(
-            subset=["lat", "lon"]
-        )
+            subset=["lat", "lon"])
 
         st.map(
             map_data,
@@ -573,13 +556,11 @@ with tab_map:
             color="color",
             size="size"
         )
-
     else:
         st.info("Nothing to show. Select at least one attraction or crime type.")
 
 # Third tab: Crime counts by street and by type
 with tab_stats:
-
     st.header("Crime Statistics")
 
     if not user_crime_type:
@@ -597,7 +578,6 @@ with tab_stats:
         )
 
         st.caption(f"{len(incidents):,} incidents in the selected crime categories")
-
         street_section(incidents)
 
         st.subheader("Number of Each Type of Crime")

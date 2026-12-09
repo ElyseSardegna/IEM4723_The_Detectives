@@ -1,3 +1,7 @@
 
 # Ignore gurobi license information
 gurobi.lic
+
+# Dashboard caches
+__pycache__/
+*.pyc
