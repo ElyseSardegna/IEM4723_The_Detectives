@@ -61,13 +61,19 @@ def upload_tables(files_to_upload, connection, cursor, cleaning_log, uploaded_ro
     #Clean each CSV and upload it to its own MySQL table
     for table_name, file_name in files_to_upload.items():
         df, cleaning_log[table_name] = clean_data(read_csv_file(os.path.join(data_folder, file_name)))
+        first_column = df.columns[0]
 
-        columns = [f"`{col}` TEXT" for col in df.columns]
+
+        columns_query = [f"`{col}` TEXT" for col in df.columns]
+        
         column_names = ", ".join([f"`{col}`" for col in df.columns])
+        columns_query[0] = f"`{first_column}` VARCHAR(6) NOT NULL"  # Make the first column the primary key
+        columns_query.append(f"PRIMARY KEY (`{first_column}`)")
+        
         placeholders = ", ".join(["%s"] * len(df.columns))
 
         cursor.execute(f"DROP TABLE IF EXISTS `{table_name}`")
-        cursor.execute(f"CREATE TABLE `{table_name}` ({', '.join(columns)})")
+        cursor.execute(f"CREATE TABLE `{table_name}` ({', '.join(columns_query)})")
 
         insert_query = f"INSERT INTO `{table_name}` ({column_names}) VALUES ({placeholders})"
 
